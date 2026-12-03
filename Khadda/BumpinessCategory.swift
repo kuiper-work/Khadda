@@ -42,7 +42,7 @@ enum BumpinessCategory: String, CaseIterable, Codable, Identifiable {
         case .veryBumpy:
             return .red
         case .severe:
-            return Color(red: 0.5, green: 0, blue: 0)
+            return .black
         }
     }
     

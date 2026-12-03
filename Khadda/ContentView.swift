@@ -3,54 +3,6 @@ import MapKit
 import CoreLocation
 import CoreMotion
 
-// MARK: - StatusDotView
-/// A reusable status indicator dot component.
-/// Displays a green dot with a pulsating aura when active (`isActive == true`)
-/// or a solid grey dot when standby/inactive (`isActive == false`).
-struct StatusDotView: View {
-    /// Controls whether the indicator represents an active state (green/pulsating) or inactive state (grey).
-    var isActive: Bool
-    
-    /// State variable animating the expanding aura ring scale and opacity.
-    @State private var isPulsating = false
-
-    var body: some View {
-        ZStack {
-            // Expanding aura ring (rendered only when active)
-            if isActive {
-                Circle()
-                    .fill(Color.green.opacity(0.35))
-                    .frame(width: 18, height: 18)
-                    .scaleEffect(isPulsating ? 1.6 : 0.8)
-                    .opacity(isPulsating ? 0.0 : 0.9)
-            }
-            
-            // Core solid dot indicator
-            Circle()
-                .fill(isActive ? Color.green : Color.gray)
-                .frame(width: 8, height: 8)
-        }
-        .onAppear {
-            if isActive {
-                startPulsatingAnimation()
-            }
-        }
-        .onChange(of: isActive) { _, newValue in
-            if newValue {
-                startPulsatingAnimation()
-            } else {
-                isPulsating = false
-            }
-        }
-    }
-    
-    /// Starts the continuous smooth pulse animation loop for the outer aura ring.
-    private func startPulsatingAnimation() {
-        withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) {
-            isPulsating = true
-        }
-    }
-}
 
 // MARK: - CodableCoordinate (Helper for CLLocationCoordinate2D)
 /// A Codable wrapper for `CLLocationCoordinate2D` to allow encoding & persistence to JSON.
@@ -96,27 +48,19 @@ struct Track: Identifiable, Codable {
     }
 }
 
-// MARK: - Map Overlay Render Helpers
-/// Renders circle overlays on the map.
-func drawCircleOverPolyline(_ overlay: MKCircle) -> MKOverlayRenderer {
-    let renderer = MKCircleRenderer(circle: overlay)
-    renderer.strokeColor = .systemBlue
-    renderer.fillColor = .systemTeal
-    renderer.lineWidth = 2
-    return renderer
+
+/// Custom polyline storing a segment's bumpiness score so map rendering uses `BumpinessCategory` directly.
+final class RoadSegmentPolyline: MKPolyline {
+    var bumpinessScore: Double = 0.0
 }
 
 /// Renders road segment polylines with colors corresponding to bumpiness categories.
 func drawPolyline(_ overlay: MKPolyline) -> MKOverlayRenderer {
     let renderer = MKPolylineRenderer(polyline: overlay)
-    let colorString = overlay.title ?? "green"
-    switch colorString {
-    case "green": renderer.strokeColor = .green
-    case "orange": renderer.strokeColor = .orange
-    case "red": renderer.strokeColor = .red
-    case "darkRed": renderer.strokeColor = .init(red: 0.5, green: 0, blue: 0, alpha: 1.0)
-    case "black": renderer.strokeColor = .black
-    default: renderer.strokeColor = .gray
+    if let segmentPolyline = overlay as? RoadSegmentPolyline {
+        renderer.strokeColor = UIColor(segmentPolyline.bumpinessScore.bumpinessColor())
+    } else {
+        renderer.strokeColor = .gray
     }
     return renderer
 }
@@ -480,8 +424,6 @@ class MapViewCoordinator: NSObject, MKMapViewDelegate {
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
         switch overlay {
-        case let overlay as MKCircle:
-            return drawCircleOverPolyline(overlay)
         case let overlay as MKPolyline:
             return drawPolyline(overlay)
         default:
@@ -514,13 +456,10 @@ struct MapView: UIViewRepresentable {
         uiView.setRegion(regionToDisplay, animated: true)
         uiView.removeOverlays(uiView.overlays)
         
-        let movingCircleOverPolyline = MKCircle(center: regionToDisplay.center, radius: 40)
-        uiView.addOverlay(movingCircleOverPolyline)
-        
         for segment in segments {
             let coordinates = [segment.startCoordinate.clCoordinate, segment.endCoordinate.clCoordinate]
-            let polyline = MKPolyline(coordinates: coordinates, count: 2)
-            polyline.title = segment.bumpinessScore.bumpinessColor().description
+            let polyline = RoadSegmentPolyline(coordinates: coordinates, count: 2)
+            polyline.bumpinessScore = segment.bumpinessScore
             polyline.subtitle = segment.id.uuidString
             uiView.addOverlay(polyline)
         }
@@ -612,46 +551,8 @@ struct ContentView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // Principal Top Header with Status Dot & Car Driving Icon
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        StatusDotView(isActive: isDrivingAndTracking)
-                        
-                        Image(systemName: "car.side.fill")
-                            .font(.title3)
-                            .foregroundColor(isDrivingAndTracking ? .primary : .gray)
-                    }
-                }
-                
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink(destination: TrackHistoryView(manager: manager)) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.headline)
-                    }
-                }
-                
-                // Manual Start Option Menu for non-car rides or testing
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Menu {
-                        Button(action: {
-                            withAnimation {
-                                if manager.isTracking {
-                                    manager.stopTracking()
-                                } else {
-                                    manager.startTracking(isManual: true)
-                                }
-                            }
-                        }) {
-                            Label(
-                                manager.isTracking ? "Stop Tracking" : "Start Manual Trip",
-                                systemImage: manager.isTracking ? "stop.circle" : "record.circle"
-                            )
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.headline)
-                    }
-                }
+                NavigationHeaderView(trackAndLocationManager: $manager,
+                                     isDrivingAndTracking: isDrivingAndTracking)
             }
         }
         .onAppear {
